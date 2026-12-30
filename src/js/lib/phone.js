@@ -4,6 +4,7 @@
 import qrcode from 'qrcode-generator';
 import { toast } from '../ui.js';
 import { t } from './i18n.js';
+import * as store from './store.js';
 
 export const PORT = 8095;
 const BASE = 'http://127.0.0.1:' + PORT;
@@ -11,6 +12,45 @@ const ENTER = 13;
 
 let last = 0;
 let started = false;
+let needPinSync = false;
+
+function validPin(p) {
+  return typeof p === 'string' && /^\d{4}$/.test(p);
+}
+
+function postPin(pin) {
+  return new Promise((resolve) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', BASE + '/api/pin');
+    x.timeout = 4000;
+    x.onload = () => resolve(x.status === 200);
+    x.onerror = x.ontimeout = () => resolve(false);
+    x.send(JSON.stringify({ pin: pin }));
+  });
+}
+
+function syncPin(infoResp) {
+  const saved = store.settings().remotePin;
+  if (validPin(saved)) {
+    if (!infoResp || infoResp.pin !== saved) return postPin(saved).then(() => saved);
+    return Promise.resolve(saved);
+  }
+  const got = infoResp ? Promise.resolve(infoResp) : request(BASE + '/api/info', 4000).catch(() => null);
+  return got.then((r) => {
+    if (r && validPin(r.pin)) {
+      store.saveSettings({ remotePin: r.pin });
+      return r.pin;
+    }
+    return '';
+  });
+}
+
+export function setPin(pin) {
+  const p = String(pin || '').trim();
+  if (!validPin(p)) return Promise.resolve(false);
+  store.saveSettings({ remotePin: p });
+  return postPin(p);
+}
 
 function request(url, timeout) {
   return new Promise((resolve, reject) => {
@@ -97,12 +137,20 @@ function poll(wait) {
     request(BASE + '/api/events?since=' + last, 35000)
       .then((r) => {
         if (r) {
+          const restarted = typeof r.last === 'number' && r.last < last;
+          if (needPinSync || restarted) {
+            needPinSync = false;
+            syncPin();
+          }
           (r.events || []).forEach(handle);
-          last = r.last || last;
+          last = typeof r.last === 'number' ? r.last : last;
         }
         poll(0);
       })
-      .catch(() => poll(Math.min((wait || 2000) * 2, 60000)));
+      .catch(() => {
+        needPinSync = true;
+        poll(Math.min((wait || 2000) * 2, 60000));
+      });
   }, wait);
 }
 
@@ -127,14 +175,25 @@ function startService() {
 export function start() {
   if (started) return;
   started = true;
-  // Skip whatever was pressed before the app opened.
+  // Skip whatever was pressed before the app opened, and keep the service PIN in sync.
   request(BASE + '/api/info', 3000)
     .then((r) => {
-      if (r) last = r.last || 0;
+      if (r) {
+        last = r.last || 0;
+        return syncPin(r);
+      }
+      needPinSync = true;
     })
     .catch(() => {
+      needPinSync = true;
       // TizenBrew may still be starting it: only step in if it's still off after 15 s.
-      setTimeout(() => request(BASE + '/api/info', 4000).catch(() => startService()), 15000);
+      setTimeout(
+        () =>
+          request(BASE + '/api/info', 4000)
+            .then((r) => (r ? syncPin(r) : null))
+            .catch(() => startService()),
+        15000
+      );
     })
     .then(() => poll(0));
 }
@@ -143,7 +202,13 @@ export function start() {
 export function info() {
   const get = () =>
     request(BASE + '/api/info', 4000)
-      .then((r) => (r && r.ip ? { ip: r.ip, port: r.port, pin: r.pin, url: 'http://' + r.ip + ':' + r.port + '/#pin=' + r.pin } : null))
+      .then((r) => {
+        if (!r || !r.ip) return null;
+        return syncPin(r).then((pin) => {
+          const effective = pin || r.pin;
+          return { ip: r.ip, port: r.port, pin: effective, url: 'http://' + r.ip + ':' + r.port + '/#pin=' + effective };
+        });
+      })
       .catch(() => null);
   return get().then((i) => (i || !startService() ? i : new Promise((r) => setTimeout(r, 5000)).then(get)));
 }

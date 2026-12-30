@@ -237,12 +237,32 @@ export function SettingsView() {
     body.appendChild(h('div.set-section', { text: t('Controle pelo celular') }));
     const phoneBox = h('div.set-row.phone-remote', { focusable: true }, h('div.phone-sub', { text: t('Carregando...') }));
     body.appendChild(phoneBox);
+    const pinInput = h('input.input', { type: 'text', value: s.remotePin || '', placeholder: t('4 dígitos'), maxlength: '4' });
+    pinInput.__submit = (v) => {
+      const p = v.trim();
+      if (!/^\d{4}$/.test(p)) {
+        toast(t('O PIN deve ter 4 dígitos (ex.: 1234)'));
+        pinInput.value = store.settings().remotePin || '';
+        return;
+      }
+      phone.setPin(p).then(() => {
+        toast(t('PIN salvo: {pin}', { pin: p }));
+        render();
+      });
+    };
+    body.appendChild(
+      h('div.set-row', { focusable: true, onSelect: () => nav.select(pinInput) }, [
+        h('div.label', null, [t('PIN fixo do controle'), h('small', { text: t('Mantido após reiniciar. Digite 4 dígitos para alterar.') })]),
+        pinInput,
+      ])
+    );
     phone.info().then((i) => {
       clear(phoneBox);
       if (!i) {
         phoneBox.appendChild(h('div.phone-sub', { text: t('O controle pelo celular não está rodando. Feche o app e abra de novo pelo TizenBrew.') }));
         return;
       }
+      if (!pinInput.value && i.pin) pinInput.value = i.pin;
       phoneBox.appendChild(h('img.phone-qr', { src: phone.qrImage(i.url, 300), alt: '' }));
       phoneBox.appendChild(
         h('div.phone-text', null, [

@@ -4827,6 +4827,11 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
     "Aponte a câmera do celular para o código": "Point your phone's camera at the code",
     "Ou abra no navegador do celular (mesmo Wi-Fi):": "Or open this in your phone's browser (same Wi-Fi):",
     "PIN: {pin}": "PIN: {pin}",
+    "4 dígitos": "4 digits",
+    "O PIN deve ter 4 dígitos (ex.: 1234)": "PIN must be 4 digits (e.g. 1234)",
+    "PIN salvo: {pin}": "PIN saved: {pin}",
+    "PIN fixo do controle": "Fixed remote PIN",
+    "Mantido após reiniciar. Digite 4 dígitos para alterar.": "Kept across restarts. Enter 4 digits to change.",
     "Selecione um campo de texto na TV primeiro.": "Select a text box on the TV first.",
     "Árabe quando houver": "Arabic when available",
     "Calendário": "Calendar",
@@ -5263,6 +5268,11 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
     "Aponte a câmera do celular para o código": "وجّه كاميرا الهاتف نحو الرمز",
     "Ou abra no navegador do celular (mesmo Wi-Fi):": "أو افتح هذا العنوان في متصفح الهاتف (نفس شبكة Wi-Fi):",
     "PIN: {pin}": "الرمز السري: {pin}",
+    "4 dígitos": "4 أرقام",
+    "O PIN deve ter 4 dígitos (ex.: 1234)": "يجب أن يتكون الرمز السري من 4 أرقام (مثل 1234)",
+    "PIN salvo: {pin}": "تم حفظ الرمز السري: {pin}",
+    "PIN fixo do controle": "الرمز السري الثابت للتحكم",
+    "Mantido após reiniciar. Digite 4 dígitos para alterar.": "يُحفظ بعد إعادة التشغيل. أدخل 4 أرقام للتغيير.",
     "Selecione um campo de texto na TV primeiro.": "اختر حقل نص على التلفاز أولًا.",
     "Árabe quando houver": "العربية عند توفرها",
     "Calendário": "التقويم",
@@ -6354,10 +6364,11 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
   function set(key, value) {
     rawSet(profileKey(activeProfile().id, key), value);
   }
-  var DEVICE_KEYS = ["serverUrl", "tmdbKey", "mdblistKey", "smoothScroll", "perfMode", "devlogUrl", "lastUpdateCheck", "askProfile", "wizardDone", "language"];
+  var DEVICE_KEYS = ["serverUrl", "remotePin", "tmdbKey", "mdblistKey", "smoothScroll", "perfMode", "devlogUrl", "lastUpdateCheck", "askProfile", "wizardDone", "language"];
   var DEFAULT_SETTINGS = {
     // TV
     serverUrl: "",
+    remotePin: "",
     tmdbKey: true ? "" : "",
     mdblistKey: true ? "" : "",
     smoothScroll: false,
@@ -8516,6 +8527,55 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
   var ENTER = 13;
   var last = 0;
   var started = false;
+  var needPinSync = false;
+  function validPin(p) {
+    return typeof p === "string" && /^\d{4}$/.test(p);
+  }
+  function postPin(pin) {
+    return new Promise(function (resolve) {
+      var x = new XMLHttpRequest();
+      x.open("POST", BASE + "/api/pin");
+      x.timeout = 4e3;
+      x.onload = function () {
+        return resolve(x.status === 200);
+      };
+      x.onerror = x.ontimeout = function () {
+        return resolve(false);
+      };
+      x.send(JSON.stringify({
+        pin: pin
+      }));
+    });
+  }
+  function syncPin(infoResp) {
+    var saved = settings().remotePin;
+    if (validPin(saved)) {
+      if (!infoResp || infoResp.pin !== saved) return postPin(saved).then(function () {
+        return saved;
+      });
+      return Promise.resolve(saved);
+    }
+    var got = infoResp ? Promise.resolve(infoResp) : request2(BASE + "/api/info", 4e3).catch(function () {
+      return null;
+    });
+    return got.then(function (r) {
+      if (r && validPin(r.pin)) {
+        saveSettings({
+          remotePin: r.pin
+        });
+        return r.pin;
+      }
+      return "";
+    });
+  }
+  function setPin(pin) {
+    var p = String(pin || "").trim();
+    if (!validPin(p)) return Promise.resolve(false);
+    saveSettings({
+      remotePin: p
+    });
+    return postPin(p);
+  }
   function request2(url2, timeout) {
     return new Promise(function (resolve, reject) {
       var x = new XMLHttpRequest();
@@ -8584,12 +8644,18 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
     setTimeout(function () {
       request2(BASE + "/api/events?since=" + last, 35e3).then(function (r) {
         if (r) {
+          var restarted = typeof r.last === "number" && r.last < last;
+          if (needPinSync || restarted) {
+            needPinSync = false;
+            syncPin();
+          }
           (r.events || []).forEach(handle);
-          last = r.last || last;
+          last = typeof r.last === "number" ? r.last : last;
         }
         poll(0);
       }).catch(function () {
-        return poll(Math.min((wait || 2e3) * 2, 6e4));
+        needPinSync = true;
+        poll(Math.min((wait || 2e3) * 2, 6e4));
       });
     }, wait);
   }
@@ -8620,10 +8686,17 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
     if (started) return;
     started = true;
     request2(BASE + "/api/info", 3e3).then(function (r) {
-      if (r) last = r.last || 0;
+      if (r) {
+        last = r.last || 0;
+        return syncPin(r);
+      }
+      needPinSync = true;
     }).catch(function () {
+      needPinSync = true;
       setTimeout(function () {
-        return request2(BASE + "/api/info", 4e3).catch(function () {
+        return request2(BASE + "/api/info", 4e3).then(function (r) {
+          return r ? syncPin(r) : null;
+        }).catch(function () {
           return startService();
         });
       }, 15e3);
@@ -8634,12 +8707,16 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
   function info() {
     var get2 = function get2() {
       return request2(BASE + "/api/info", 4e3).then(function (r) {
-        return r && r.ip ? {
-          ip: r.ip,
-          port: r.port,
-          pin: r.pin,
-          url: "http://" + r.ip + ":" + r.port + "/#pin=" + r.pin
-        } : null;
+        if (!r || !r.ip) return null;
+        return syncPin(r).then(function (pin) {
+          var effective = pin || r.pin;
+          return {
+            ip: r.ip,
+            port: r.port,
+            pin: effective,
+            url: "http://" + r.ip + ":" + r.port + "/#pin=" + effective
+          };
+        });
       }).catch(function () {
         return null;
       });
@@ -11735,10 +11812,10 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
   }
 
   // src/js/api/update.js
-  var REPO = "ITzAkai/kai";
+  var REPO = "simonz4031/kai";
   var REPO_URL = "https://github.com/" + REPO;
   var VERSION = "1.2.0";
-  var BUILD = "2026-11-06T18:06:07.124Z";
+  var BUILD = "2026-12-30T06:41:03.205Z";
   var RAW = "https://raw.githubusercontent.com/" + REPO + "/main/";
   var PURGE = "https://purge.jsdelivr.net/gh/" + REPO + "/";
   var FILES = ["package.json", "dist/index.html", "dist/loader.js", "dist/app.js", "dist/app.css", "dist/remote-service.js", "dist/build.json"];
@@ -12254,6 +12331,34 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
         text: t("Carregando...")
       }));
       body.appendChild(phoneBox);
+      var pinInput = h("input.input", {
+        type: "text",
+        value: s.remotePin || "",
+        placeholder: t("4 dígitos"),
+        maxlength: "4"
+      });
+      pinInput.__submit = function (v) {
+        var p = v.trim();
+        if (!/^\d{4}$/.test(p)) {
+          toast(t("O PIN deve ter 4 dígitos (ex.: 1234)"));
+          pinInput.value = settings().remotePin || "";
+          return;
+        }
+        setPin(p).then(function () {
+          toast(t("PIN salvo: {pin}", {
+            pin: p
+          }));
+          render();
+        });
+      };
+      body.appendChild(h("div.set-row", {
+        focusable: true,
+        onSelect: function onSelect() {
+          return select(pinInput);
+        }
+      }, [h("div.label", null, [t("PIN fixo do controle"), h("small", {
+        text: t("Mantido após reiniciar. Digite 4 dígitos para alterar.")
+      })]), pinInput]));
       info().then(function (i) {
         clear(phoneBox);
         if (!i) {
@@ -12262,6 +12367,7 @@ function _typeof(o) { "@babel/helpers - typeof"; return _typeof = "function" == 
           }));
           return;
         }
+        if (!pinInput.value && i.pin) pinInput.value = i.pin;
         phoneBox.appendChild(h("img.phone-qr", {
           src: qrImage(i.url, 300),
           alt: ""

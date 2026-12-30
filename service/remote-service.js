@@ -4,13 +4,99 @@
 // - The app on the TV long-polls /api/events from 127.0.0.1 and replays them as remote keys.
 'use strict';
 
+var fs = require('fs');
 var http = require('http');
 var os = require('os');
+var path = require('path');
 
 var PORT = 8095;
 var HOLD_MS = 25000; // long-poll hold time
 var KEEP = 50; // events kept for late pollers
-var PIN = String(1000 + Math.floor(Math.random() * 9000));
+
+function isValidPin(p) {
+  return typeof p === 'string' && /^\d{4}$/.test(p);
+}
+
+function pinPaths() {
+  var list = [];
+  function add(dir, name) {
+    if (!dir) return;
+    var full = path.join(dir, name);
+    if (list.indexOf(full) < 0) list.push(full);
+  }
+  add(process.env && process.env.HOME, '.kai-remote-pin');
+  try {
+    if (typeof os.homedir === 'function') add(os.homedir(), '.kai-remote-pin');
+  } catch (e) {}
+  if (typeof __dirname === 'string' && __dirname) add(__dirname, '.kai-remote-pin');
+  try {
+    if (typeof process.cwd === 'function') add(process.cwd(), '.kai-remote-pin');
+  } catch (e) {}
+  try {
+    add(os.tmpdir(), 'kai-remote-pin');
+  } catch (e) {}
+  return list;
+}
+
+function loadSavedPin() {
+  var paths = pinPaths();
+  for (var i = 0; i < paths.length; i++) {
+    try {
+      var val = String(fs.readFileSync(paths[i], 'utf8')).trim();
+      if (isValidPin(val)) return val;
+    } catch (e) {}
+  }
+  return '';
+}
+
+function savePin(pin) {
+  if (!isValidPin(pin)) return false;
+  var paths = pinPaths();
+  for (var i = 0; i < paths.length; i++) {
+    try {
+      fs.writeFileSync(paths[i], pin + '\n', 'utf8');
+      return true;
+    } catch (e) {}
+  }
+  return false;
+}
+
+function hardwareMac() {
+  try {
+    var nets = os.networkInterfaces();
+    var names = Object.keys(nets).sort();
+    for (var i = 0; i < names.length; i++) {
+      var list = nets[names[i]];
+      for (var j = 0; j < list.length; j++) {
+        var a = list[j];
+        if (a.internal) continue;
+        if (a.mac && a.mac !== '00:00:00:00:00:00') return String(a.mac).toLowerCase();
+      }
+    }
+  } catch (e) {}
+  return '';
+}
+
+function deterministicPin() {
+  var mac = hardwareMac();
+  if (!mac) return '';
+  var h = 2166136261;
+  for (var i = 0; i < mac.length; i++) {
+    h ^= mac.charCodeAt(i);
+    h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+  }
+  return String(1000 + (h % 9000));
+}
+
+function initPin() {
+  var saved = loadSavedPin();
+  if (saved) return saved;
+  var pin = deterministicPin() || String(1000 + Math.floor(Math.random() * 9000));
+  savePin(pin);
+  return pin;
+}
+
+var PIN = initPin();
 
 var events = [];
 var browseData = null;
@@ -148,6 +234,22 @@ function handle(req, res) {
   if (url.pathname === '/api/info') {
     if (!isLocal(req)) return send(res, 403, { error: 'local only' });
     return send(res, 200, { ip: tvIp(), port: PORT, pin: PIN, last: nextId - 1, version: 1 });
+  }
+  if (url.pathname === '/api/pin' && req.method === 'POST') {
+    if (!isLocal(req)) return send(res, 403, { error: 'local only' });
+    return readBody(req, function (body) {
+      var next = '';
+      try {
+        var parsed = JSON.parse(body);
+        if (parsed && typeof parsed.pin === 'string') next = parsed.pin.trim();
+      } catch (e) {
+        next = String(body || '').trim();
+      }
+      if (!isValidPin(next)) return send(res, 400, { ok: false, error: 'PIN must be 4 digits' });
+      PIN = next;
+      savePin(PIN);
+      send(res, 200, { ok: true, pin: PIN });
+    });
   }
   if (url.pathname === '/api/events') {
     if (!isLocal(req)) return send(res, 403, { error: 'local only' });
